@@ -1,0 +1,42 @@
+{
+	"name": "@eslym/container",
+	"version": "1.0.0",
+	"description": "A lightweight dependency injection container for TypeScript and JavaScript.",
+	"author": {
+		"name": "0nepeop1e",
+		"email": "engshun.lim@gmail.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/eslym/ts-container"
+	},
+	"module": "dist/index.mjs",
+	"type": "module",
+	"main": "dist/index.cjs",
+	"types": "dist/index.d.ts",
+	"exports": {
+		".": {
+			"import": "./dist/index.mjs",
+			"require": "./dist/index.cjs",
+			"types": "./dist/index.d.ts"
+		}
+	},
+	"files": [
+		"./dist"
+	],
+	"scripts": {
+		"test": "bun test",
+		"build": "rm -rf dist && rolldown -c rolldown.config.js",
+		"format": "prettier --write .",
+		"lint": "prettier --check ."
+	},
+	"devDependencies": {
+		"@types/bun": "latest",
+		"prettier": "^3.9.6",
+		"rolldown": "^1.2.0",
+		"rolldown-plugin-dts": "^0.27.14"
+	},
+	"peerDependencies": {
+		"typescript": "^7"
+	}
+}
