@@ -1,6 +1,6 @@
 {
 	"name": "@eslym/container",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"description": "A lightweight dependency injection container for TypeScript and JavaScript.",
 	"author": {
 		"name": "0nepeop1e",
@@ -28,7 +28,8 @@
 		"test": "bun test",
 		"build": "rm -rf dist && rolldown -c rolldown.config.js",
 		"format": "prettier --write .",
-		"lint": "prettier --check ."
+		"lint": "prettier --check .",
+		"prepack": "bun run build"
 	},
 	"devDependencies": {
 		"@types/bun": "latest",

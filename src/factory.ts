@@ -1,4 +1,4 @@
-import type { ContainerInterface } from './container';
+import type { Container } from './container';
 import type { AnyContextKey, ContextKey, ContextType } from './context-key';
 
 export type Dependencies<T extends AnyContextKey[]> = -1 extends T['length']
@@ -10,7 +10,7 @@ export type Dependencies<T extends AnyContextKey[]> = -1 extends T['length']
 export type AnyFactory = Factory<any, any>;
 
 export type FactoryFn<T, D extends AnyContextKey[]> = (params: {
-	container: ContainerInterface;
+	container: Container;
 	deps: Dependencies<D>;
 }) => T;
 
@@ -29,7 +29,7 @@ export class Factory<T, D extends AnyContextKey[]> {
 		this.#fn = fn;
 	}
 
-	create(container: ContainerInterface, ...deps: Dependencies<D>): T {
+	create(container: Container, ...deps: Dependencies<D>): T {
 		return this.#fn({ container, deps });
 	}
 }

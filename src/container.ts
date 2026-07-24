@@ -11,7 +11,6 @@ import {
 	createFactory,
 	NoOpFactory,
 	type AnyFactory,
-	type Dependencies,
 	type FactoryFn,
 	type FactoryFor
 } from './factory';
@@ -19,31 +18,7 @@ import { CircularDependencyError, ContainerLockedError } from './error';
 
 const notFound = Symbol('notFound');
 
-export interface ContainerInterface {
-	register<Key extends KeyWithFactory<any>>(key: Key): this;
-	register<Key extends AnyContextKey>(key: Key, factory: FactoryFor<Key>): this;
-	register<Key extends AnyContextKey, Deps extends AnyContextKey[]>(
-		key: Key,
-		factory: (...args: Dependencies<Deps>) => ContextType<Key>,
-		...deps: Deps
-	): this;
-	set<Key extends AnyContextKey>(key: Key, value: ContextType<Key>): this;
-
-	make<Key extends AnyContextKey>(key: Key): ContextType<Key>;
-
-	call<Key extends FunctionKey>(
-		key: Key,
-		...args: FunctionKeyParameters<Key>
-	): Key extends ContextKey<infer U, any, any>
-		? U extends Promise<(...args: any[]) => any>
-			? Promise<Awaited<FunctionKeyReturnType<Key>>>
-			: FunctionKeyReturnType<Key>
-		: never;
-
-	has(key: AnyContextKey): boolean;
-}
-
-export class Container implements ContainerInterface {
+export class Container {
 	#parent?: Container;
 	#resolving = false;
 
