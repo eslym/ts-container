@@ -15,6 +15,7 @@ import {
 	type FactoryFor
 } from './factory';
 import { CircularDependencyError, ContainerLockedError } from './error';
+import { Hooks } from './hooks';
 
 const notFound = Symbol('notFound');
 
@@ -24,6 +25,15 @@ export class Container {
 
 	#instances = new Map<AnyContextKey, any>();
 	#factories = new Map<AnyContextKey, AnyFactory>();
+	#hooks = new Hooks<ContainerHooks<this>>();
+
+	get parent(): Container | undefined {
+		return this.#parent;
+	}
+
+	get hooks(): Hooks<ContainerHooks<this>> {
+		return this.#hooks;
+	}
 
 	constructor(parent?: Container) {
 		this.#parent = parent;
@@ -45,13 +55,13 @@ export class Container {
 			throw new ContainerLockedError('Unable to register key while resolving dependencies.');
 		}
 		const factoryToRegister = factory ?? key.defaultFactory;
-		if (!factory) {
+		if (!factoryToRegister) {
 			throw new Error(`No factory provided for key ${JSON.stringify(key.name)}.`);
 		}
 		if (this.#factories.has(key)) {
 			throw new Error(`Key ${JSON.stringify(key.name)} is already registered.`);
 		}
-		this.#factories.set(
+		this.#register(
 			key,
 			typeof factoryToRegister === 'function'
 				? createFactory(factoryToRegister, ...deps)
@@ -67,8 +77,18 @@ export class Container {
 		if (this.#factories.has(key)) {
 			throw new Error(`Key ${JSON.stringify(key.name)} is already registered.`);
 		}
-		this.#factories.set(key, NoOpFactory as FactoryFor<Key>);
-		this.#instances.set(key, value);
+		this.#register(key, NoOpFactory as FactoryFor<Key>);
+		const resolvingEvent = { key, factory: NoOpFactory, container: this } as const;
+
+		this.#hooks.fire('resolving', resolvingEvent);
+		key.hooks.fire('resolving', resolvingEvent);
+
+		const resolvedEvent = { ...resolvingEvent, value } as const;
+		key.hooks.fire('resolved', resolvedEvent);
+		this.#hooks.fire('resolved', resolvedEvent);
+
+		this.#instances.set(key, resolvedEvent.value);
+
 		return this;
 	}
 
@@ -113,6 +133,21 @@ export class Container {
 		return this.#factories.has(key) || (this.#parent?.has(key) ?? false);
 	}
 
+	resolved(key: AnyContextKey): boolean {
+		return (
+			this.#instances.has(key) ||
+			(!this.#factories.has(key) && (this.#parent?.resolved(key) ?? false))
+		);
+	}
+
+	#register(key: AnyContextKey, factory: AnyFactory): void {
+		this.#factories.set(key, factory);
+		const event = { key, factory, container: this } as const;
+		this.#hooks.fire('registered', event);
+		key.hooks.fire('registered', event);
+		factory.hooks.fire('registered', event);
+	}
+
 	#resolve(key: AnyContextKey, path = new Set<AnyContextKey>()): any {
 		if (path.has(key)) {
 			throw new CircularDependencyError(
@@ -129,10 +164,20 @@ export class Container {
 		if (!factory) {
 			return notFound;
 		}
+		const resolvingEvent = { key, factory, container: this } as const;
+		this.#hooks.fire('resolving', resolvingEvent);
+		key.hooks.fire('resolving', resolvingEvent);
+
 		path.add(key);
 		const deps = (factory.dependencies as any[]).map((dep) => this.#resolve(dep, path));
 		path.delete(key);
-		return factory.create(this, ...deps);
+
+		// value should mutable in listener.
+		const resolvedEvent = { ...resolvingEvent, value: factory.create(this, ...deps) } as const;
+		key.hooks.fire('resolved', resolvedEvent);
+		this.#hooks.fire('resolved', resolvedEvent);
+
+		return resolvedEvent.value;
 	}
 }
 
@@ -142,3 +187,20 @@ function invoke(args: any[], fn: any): any {
 	}
 	return fn(...args);
 }
+
+export type ContainerHooks<C extends Container> = {
+	registered: [
+		param: { readonly key: AnyContextKey; readonly factory: AnyFactory; readonly container: C }
+	];
+	resolving: [
+		param: { readonly key: AnyContextKey; readonly factory: AnyFactory; readonly container: C }
+	];
+	resolved: [
+		param: {
+			readonly key: AnyContextKey;
+			readonly factory: AnyFactory;
+			readonly container: C;
+			value: any;
+		}
+	];
+};

@@ -3,7 +3,7 @@
 A lightweight, type-safe dependency injection container for TypeScript and JavaScript.
 
 `@eslym/container` uses typed context keys to describe values, factories, and dependencies. Values
-are resolved lazily, with optional singleton caching and parent-container lookup.
+are resolved lazily, with optional singleton caching, parent-container lookup, and lifecycle hooks.
 
 ## Installation
 
@@ -111,6 +111,10 @@ const container = new Container().set(name, 'Ada');
 container.make(user); // User { name: 'Ada' }
 ```
 
+`register(key)` also accepts a key's default factory when one was provided at key creation time.
+Passing a `Factory` instance preserves that instance; passing a function creates a new factory from
+the function and the following dependency keys.
+
 ## Function Keys
 
 Function keys provide typed invocation through `container.call`:
@@ -143,6 +147,75 @@ Use `has` to check whether a key is registered in the container or one of its pa
 
 ```ts
 child.has(logger); // true
+```
+
+Use `resolved` to check whether a key has a cached value in the container or an ancestor. A
+transient factory remains unresolved after `make`, while singleton values and values supplied with
+`set` are resolved:
+
+```ts
+const transient = context<number>('transient').key(() => 1);
+const singleton = context<number>('singleton')
+	.singleton()
+	.key(() => 2);
+const container = new Container();
+
+container.resolved(transient); // false
+container.make(transient);
+container.resolved(transient); // false
+
+container.resolved(singleton); // false
+container.make(singleton);
+container.resolved(singleton); // true
+```
+
+A child container's local registration takes precedence when checking `resolved`, even if its parent
+has already resolved the same key.
+
+## Hooks
+
+Containers, context keys, and factories expose `hooks` for lifecycle events. Factory callbacks also
+receive the factory instance that is being resolved:
+
+```ts
+const value = context<number>('value').key(() => 1);
+const container = new Container();
+
+container.hooks.on('registered', ({ key }) => {
+	console.log(`registered ${key.name}`);
+});
+
+value.hooks.on('resolving', ({ key }) => {
+	console.log(`resolving ${key.name}`);
+});
+
+value.hooks.on('resolved', ({ value }) => {
+	console.log(value);
+});
+
+value.defaultFactory.hooks.on('registered', ({ key }) => {
+	console.log(`factory registered for ${key.name}`);
+});
+
+const factoryKey = context<number>('factoryKey').key(({ factory }) => {
+	console.log(factory.dependencies);
+	return 1;
+});
+```
+
+`registered` fires for both `register` and `set` on the container, key, and registered factory.
+`resolving` and `resolved` fire when a value is actually resolved on the container and key. They do
+not fire when a cached singleton is returned. A value supplied with `set` emits these events while it
+is being set. The `value` on a `resolved` event is mutable, and the final value is returned or cached.
+
+`on` returns a function that removes the listener and accepts an optional `AbortSignal` for automatic
+removal:
+
+```ts
+const controller = new AbortController();
+const remove = container.hooks.on('registered', () => {}, controller.signal);
+
+remove();
 ```
 
 ## Resolution Rules

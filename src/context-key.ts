@@ -1,4 +1,6 @@
-import { createFactory, Factory, type FactoryFn } from './factory';
+import type { Container } from './container';
+import { createFactory, Factory, type FactoryFn, type FactoryFor } from './factory';
+import { Hooks } from './hooks';
 
 export type ContextType<T> = T extends ContextKey<infer U, any, any> ? U : never;
 
@@ -32,6 +34,7 @@ export class ContextKey<T, F extends Factory<T, any> | never, S extends boolean>
 	#name: string;
 	#defaultFactory: F;
 	#singleton: S;
+	#hooks = new Hooks<ContextKeyHooks<this>>();
 
 	get name(): string {
 		return this.#name;
@@ -43,6 +46,10 @@ export class ContextKey<T, F extends Factory<T, any> | never, S extends boolean>
 
 	get defaultFactory(): F {
 		return this.#defaultFactory;
+	}
+
+	get hooks(): Hooks<ContextKeyHooks<this>> {
+		return this.#hooks;
 	}
 
 	constructor(name: string, defaultFactory: F extends never ? undefined : F, singleton: S) {
@@ -92,3 +99,20 @@ class KeyBuilder<T, S extends boolean> {
 export function context<T>(name: string): KeyBuilder<T, false> {
 	return new KeyBuilder(name);
 }
+
+export type ContextKeyHooks<T extends AnyContextKey> = {
+	registered: [
+		param: { readonly key: T; readonly factory: FactoryFor<T>; readonly container: Container }
+	];
+	resolving: [
+		param: { readonly key: T; readonly factory: FactoryFor<T>; readonly container: Container }
+	];
+	resolved: [
+		param: {
+			readonly key: T;
+			readonly factory: FactoryFor<T>;
+			readonly container: Container;
+			value: ContextType<T>;
+		}
+	];
+};
