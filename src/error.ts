@@ -5,6 +5,9 @@ export class ContainerError extends Error {
 }
 ContainerError.prototype.name = 'ContainerError';
 
+/**
+ * @deprecated container will nolonger be locked when resolving dependencies.
+ */
 export class ContainerLockedError extends ContainerError {
 	constructor(message: string, options?: ErrorOptions) {
 		super(message, options);

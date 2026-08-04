@@ -3,7 +3,8 @@
 A lightweight, type-safe dependency injection container for TypeScript and JavaScript.
 
 `@eslym/container` uses typed context keys to describe values, factories, and dependencies. Values
-are resolved lazily, with optional singleton caching, parent-container lookup, and lifecycle hooks.
+are resolved lazily, with optional singleton caching, parent-container lookup, batch resolution, and
+lifecycle hooks.
 
 ## Installation
 
@@ -94,7 +95,8 @@ container.make(address); // "localhost:8080"
 ```
 
 `createFactory` makes a reusable factory explicit, while `factoryFromConstructor` adapts a class
-constructor:
+constructor. Factory callbacks receive the resolving container, typed dependencies, and the factory
+instance:
 
 ```ts
 import { Container, context, factoryFromConstructor } from '@eslym/container';
@@ -131,16 +133,33 @@ container.call(add, 2, 3); // 5
 await container.call(loadUser, 'user-1');
 ```
 
+## Batch Resolution
+
+Use `makeAll` to resolve multiple keys while preserving their tuple types. Use `makeAllAsync` when
+the results should be awaited together:
+
+```ts
+const host = context<string>('host').key(() => 'localhost');
+const port = context<number>('port').key(() => 8080);
+const container = new Container();
+
+const [currentHost, currentPort] = container.makeAll(host, port);
+const [asyncHost, asyncPort] = await container.makeAllAsync(host, port);
+```
+
 ## Parent Containers
 
 A container can resolve registrations from a parent container. Child registrations remain local to
-the child:
+the child and take precedence over parent registrations for the same key:
 
 ```ts
 const logger = context<Logger>('logger').key();
 const parent = new Container().set(logger, new Logger());
 const child = new Container(parent);
 child.make(logger); // Resolves from parent
+
+child.set(logger, new Logger());
+child.make(logger); // Resolves the child's value
 ```
 
 Use `has` to check whether a key is registered in the container or one of its parents:
@@ -209,13 +228,15 @@ not fire when a cached singleton is returned. A value supplied with `set` emits 
 is being set. The `value` on a `resolved` event is mutable, and the final value is returned or cached.
 
 `on` returns a function that removes the listener and accepts an optional `AbortSignal` for automatic
-removal:
+removal. Use `off` to remove a listener directly:
 
 ```ts
 const controller = new AbortController();
-const remove = container.hooks.on('registered', () => {}, controller.signal);
+const listener = () => {};
+const remove = container.hooks.on('registered', listener, controller.signal);
 
 remove();
+container.hooks.off('registered', listener);
 ```
 
 ## Resolution Rules
@@ -224,7 +245,7 @@ remove();
 - Singleton keys cache their resolved value in the container; keys are transient by default.
 - A key can only be registered once per container.
 - Circular dependencies throw `CircularDependencyError`.
-- Container mutations and nested `make` or `call` operations are locked while a dependency graph is resolving.
+- Nested `make` and `call` operations are allowed while a dependency graph is resolving.
 - Missing factories throw an error identifying the key name.
 
 ## Development

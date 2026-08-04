@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { Container } from './container';
-import { CircularDependencyError, ContainerLockedError } from './error';
+import { CircularDependencyError } from './error';
 import { context } from './context-key';
 import { createFactory, factoryFromConstructor, NoOpFactory } from './factory';
 
@@ -277,19 +277,20 @@ describe('Container', () => {
 		expect(() => container.make(first)).toThrow(CircularDependencyError);
 	});
 
-	test('locks container mutations while resolving a dependency', () => {
-		const value = context<number>('value').key();
-		const registeredDuringResolve = context<number>('registered').key();
+	test('detects circular dependencies with dynamic resolution', () => {
+		const first = context<number>('first').key();
+		const second = context<number>('second').key();
 		const container = new Container();
 		container.register(
-			value,
-			createFactory(({ container: resolvingContainer }) => {
-				resolvingContainer.set(registeredDuringResolve, 1);
-				return 1;
-			})
+			first,
+			createFactory(({ container }) => container.make(second))
+		);
+		container.register(
+			second,
+			createFactory(({ container }) => container.make(first))
 		);
 
-		expect(() => container.make(value)).toThrow(ContainerLockedError);
+		expect(() => container.make(first)).toThrow(CircularDependencyError);
 	});
 
 	test('rejects attempts to invoke a non-function value', () => {

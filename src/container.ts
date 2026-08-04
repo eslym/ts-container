@@ -11,17 +11,22 @@ import {
 	createFactory,
 	NoOpFactory,
 	type AnyFactory,
+	type ValuesOfKeys,
 	type FactoryFn,
 	type FactoryFor
 } from './factory';
-import { CircularDependencyError, ContainerLockedError } from './error';
+import { CircularDependencyError, KeyNotRegisteredError } from './error';
 import { Hooks } from './hooks';
 
 const notFound = Symbol('notFound');
 
+type MapAsync<T extends any[]> = {
+	[K in keyof T]: K extends `${number}` ? Promise<Awaited<T[K]>> : T[K];
+};
+
 export class Container {
 	#parent?: Container;
-	#resolving = false;
+	#resolving = new Set<AnyContextKey>();
 
 	#instances = new Map<AnyContextKey, any>();
 	#factories = new Map<AnyContextKey, AnyFactory>();
@@ -51,9 +56,6 @@ export class Container {
 		factory?: AnyFactory | ((params: any) => any),
 		...deps: AnyContextKey[]
 	): this {
-		if (this.#resolving) {
-			throw new ContainerLockedError('Unable to register key while resolving dependencies.');
-		}
 		const factoryToRegister = factory ?? key.defaultFactory;
 		if (!factoryToRegister) {
 			throw new Error(`No factory provided for key ${JSON.stringify(key.name)}.`);
@@ -71,9 +73,6 @@ export class Container {
 	}
 
 	set<Key extends AnyContextKey>(key: Key, value: ContextType<Key>): this {
-		if (this.#resolving) {
-			throw new ContainerLockedError('Unable to set value while resolving dependencies.');
-		}
 		if (this.#factories.has(key)) {
 			throw new Error(`Key ${JSON.stringify(key.name)} is already registered.`);
 		}
@@ -93,22 +92,24 @@ export class Container {
 	}
 
 	make<Key extends AnyContextKey>(key: Key): ContextType<Key> {
-		if (this.#resolving) {
-			throw new ContainerLockedError('Unable to make value while resolving dependencies.');
+		const value = this.#resolve(key, this.#resolving);
+		if (value === notFound) {
+			throw new KeyNotRegisteredError(`No factory registered for key ${JSON.stringify(key.name)}.`);
 		}
-		try {
-			this.#resolving = true;
-			const value = this.#resolve(key);
-			if (value === notFound) {
-				throw new Error(`No factory registered for key ${JSON.stringify(key.name)}.`);
-			}
-			if (key.singleton) {
-				this.#instances.set(key, value);
-			}
-			return value;
-		} finally {
-			this.#resolving = false;
+		if (key.singleton) {
+			this.#instances.set(key, value);
 		}
+		return value;
+	}
+
+	makeAll<Keys extends [AnyContextKey, ...AnyContextKey[]]>(...keys: Keys): ValuesOfKeys<Keys> {
+		return keys.map((key) => this.make(key)) as ValuesOfKeys<Keys>;
+	}
+
+	makeAllAsync<Keys extends [AnyContextKey, ...AnyContextKey[]]>(
+		...keys: Keys
+	): MapAsync<ValuesOfKeys<Keys>> {
+		return Promise.all(keys.map((key) => this.make(key))) as MapAsync<ValuesOfKeys<Keys>>;
 	}
 
 	call<Key extends FunctionKey>(
@@ -119,9 +120,6 @@ export class Container {
 			? Promise<Awaited<FunctionKeyReturnType<Key>>>
 			: FunctionKeyReturnType<Key>
 		: never {
-		if (this.#resolving) {
-			throw new ContainerLockedError('Unable to call function while resolving dependencies.');
-		}
 		const fn = this.make(key);
 		if (fn instanceof Promise) {
 			return fn.then(invoke.bind(null, args)) as any;
@@ -151,7 +149,7 @@ export class Container {
 	#resolve(key: AnyContextKey, path = new Set<AnyContextKey>()): any {
 		if (path.has(key)) {
 			throw new CircularDependencyError(
-				`Circular dependency detected: ${[...path, key].map((p) => JSON.stringify(p)).join(' → ')}.`
+				`Circular dependency detected: ${[...path, key].map((p) => JSON.stringify(p.name)).join(' → ')}.`
 			);
 		}
 		if (this.#instances.has(key)) {
@@ -160,24 +158,27 @@ export class Container {
 		if (!this.#factories.has(key) && this.#parent && this.#parent.has(key)) {
 			return this.#parent.#resolve(key, path);
 		}
-		const factory = this.#factories.get(key) ?? key.defaultFactory;
-		if (!factory) {
-			return notFound;
-		}
-		const resolvingEvent = { key, factory, container: this } as const;
-		this.#hooks.fire('resolving', resolvingEvent);
-		key.hooks.fire('resolving', resolvingEvent);
-
 		path.add(key);
-		const deps = (factory.dependencies as any[]).map((dep) => this.#resolve(dep, path));
-		path.delete(key);
+		try {
+			const factory = this.#factories.get(key) ?? key.defaultFactory;
+			if (!factory) {
+				return notFound;
+			}
+			const resolvingEvent = { key, factory, container: this } as const;
+			this.#hooks.fire('resolving', resolvingEvent);
+			key.hooks.fire('resolving', resolvingEvent);
 
-		// value should mutable in listener.
-		const resolvedEvent = { ...resolvingEvent, value: factory.create(this, ...deps) } as const;
-		key.hooks.fire('resolved', resolvedEvent);
-		this.#hooks.fire('resolved', resolvedEvent);
+			const deps = (factory.dependencies as any[]).map((dep) => this.#resolve(dep, path));
 
-		return resolvedEvent.value;
+			// value should mutable in listener.
+			const resolvedEvent = { ...resolvingEvent, value: factory.create(this, ...deps) } as const;
+			key.hooks.fire('resolved', resolvedEvent);
+			this.#hooks.fire('resolved', resolvedEvent);
+
+			return resolvedEvent.value;
+		} finally {
+			path.delete(key);
+		}
 	}
 }
 

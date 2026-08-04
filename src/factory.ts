@@ -2,7 +2,7 @@ import type { Container } from './container';
 import type { AnyContextKey, ContextKey, ContextType } from './context-key';
 import { Hooks } from './hooks';
 
-export type Dependencies<T extends AnyContextKey[]> = -1 extends T['length']
+export type ValuesOfKeys<T extends AnyContextKey[]> = -1 extends T['length']
 	? never
 	: {
 			[K in keyof T]: T[K] extends ContextKey<infer U, any, any> ? U : T[K];
@@ -12,7 +12,7 @@ export type AnyFactory = Factory<any, any>;
 
 export type FactoryFn<T, D extends AnyContextKey[]> = (params: {
 	container: Container;
-	deps: Dependencies<D>;
+	deps: ValuesOfKeys<D>;
 	factory: Factory<T, D>;
 }) => T;
 
@@ -36,7 +36,7 @@ export class Factory<T, D extends AnyContextKey[]> {
 		this.#fn = fn;
 	}
 
-	create(container: Container, ...deps: Dependencies<D>): T {
+	create(container: Container, ...deps: ValuesOfKeys<D>): T {
 		return this.#fn({ container, deps, factory: this });
 	}
 }
@@ -49,7 +49,7 @@ export function createFactory<T, D extends AnyContextKey[]>(
 }
 
 export function factoryFromConstructor<T, D extends AnyContextKey[]>(
-	ctor: new (...args: Dependencies<D>) => T,
+	ctor: new (...args: ValuesOfKeys<D>) => T,
 	...dependencies: D
 ): Factory<T, D> {
 	return new Factory(dependencies, ({ deps }) => new ctor(...deps));
