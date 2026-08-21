@@ -57,6 +57,10 @@ export class ContextKey<T, F extends Factory<T, any> | never, S extends boolean>
 		this.#defaultFactory = defaultFactory as F;
 		this.#singleton = singleton;
 	}
+
+	createFactory<D extends AnyContextKey[]>(fn: FactoryFn<T, D>, ...dependencies: D): Factory<T, D> {
+		return createFactory(fn, ...dependencies);
+	}
 }
 
 class KeyBuilder<T, S extends boolean> {
