@@ -168,7 +168,15 @@ export class Container {
 			this.#hooks.fire('resolving', resolvingEvent);
 			key.hooks.fire('resolving', resolvingEvent);
 
-			const deps = (factory.dependencies as any[]).map((dep) => this.#resolve(dep, path));
+			const deps = (factory.dependencies as any[]).map((dep) => {
+				const result = this.#resolve(dep, path);
+				if (result === notFound) {
+					throw new KeyNotRegisteredError(
+						`Missing dependency for key ${JSON.stringify(key.name)}: ${JSON.stringify(dep.name)}.`
+					);
+				}
+				return result;
+			});
 
 			// value should mutable in listener.
 			const resolvedEvent = { ...resolvingEvent, value: factory.create(this, ...deps) } as const;

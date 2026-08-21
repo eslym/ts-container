@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { Container } from './container';
-import { CircularDependencyError } from './error';
+import { CircularDependencyError, KeyNotRegisteredError } from './error';
 import { context } from './context-key';
 import { createFactory, factoryFromConstructor, NoOpFactory } from './factory';
 
@@ -173,6 +173,21 @@ describe('Container', () => {
 		expect(transientCreates).toBe(2);
 	});
 
+	test('singleton resolve to same instance', () => {
+		const value = context<Symbol>('value').singleton().key();
+		const container = new Container();
+
+		container.register(
+			value,
+			createFactory(() => Symbol('singleton'))
+		);
+
+		const first = container.make(value);
+		const second = container.make(value);
+
+		expect(first === second).toBe(true);
+	});
+
 	test('resolves values from a parent container', () => {
 		const value = context<string>('value').key();
 		const parent = new Container().set(value, 'from parent');
@@ -299,5 +314,18 @@ describe('Container', () => {
 		const call = container.call.bind(container) as (...args: any[]) => unknown;
 
 		expect(() => call(value)).toThrow('Expected a function to invoke, but received number.');
+	});
+
+	test('unmet dependencies throw an error', () => {
+		const first = context<number>('first').key();
+		const second = context<number>('second').key();
+		const container = new Container();
+		
+		container.register(
+			first,
+			createFactory(({ deps: [value] }) => value, second)
+		);
+
+		expect(() => container.make(first)).toThrow(KeyNotRegisteredError);
 	});
 });
