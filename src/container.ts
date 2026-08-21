@@ -96,9 +96,6 @@ export class Container {
 		if (value === notFound) {
 			throw new KeyNotRegisteredError(`No factory registered for key ${JSON.stringify(key.name)}.`);
 		}
-		if (key.singleton) {
-			this.#instances.set(key, value);
-		}
 		return value;
 	}
 
@@ -182,6 +179,10 @@ export class Container {
 			const resolvedEvent = { ...resolvingEvent, value: factory.create(this, ...deps) } as const;
 			key.hooks.fire('resolved', resolvedEvent);
 			this.#hooks.fire('resolved', resolvedEvent);
+
+			if (key.singleton) {
+				this.#instances.set(key, resolvedEvent.value);
+			}
 
 			return resolvedEvent.value;
 		} finally {

@@ -188,6 +188,20 @@ describe('Container', () => {
 		expect(first === second).toBe(true);
 	});
 
+	test('singleton resolve to same instance even in dependency chains', () => {
+		const value = context<Symbol>('value').singleton().key();
+		const dependent = context<Symbol>('dependent').key();
+		const container = new Container();
+		container.register(
+			value,
+			createFactory(() => Symbol('singleton'))
+		);
+		container.register(dependent, ({ deps: [value] }) => value, value);
+		const instance = container.make(dependent);
+
+		expect(instance === container.make(value)).toBe(true);
+	});
+
 	test('resolves values from a parent container', () => {
 		const value = context<string>('value').key();
 		const parent = new Container().set(value, 'from parent');
