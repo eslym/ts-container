@@ -1,4 +1,3 @@
-export { createFactory, factoryFromConstructor } from './factory';
-export { context, type ContextKey, type ContextType } from './context-key';
+export type { Container } from './types';
+export { ContainerRegistry } from './registry';
 export * from './error';
-export * from './container';

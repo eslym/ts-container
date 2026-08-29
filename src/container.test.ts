@@ -1,345 +1,176 @@
 import { describe, expect, test } from 'bun:test';
-
-import { Container } from './container';
-import { CircularDependencyError, KeyNotRegisteredError } from './error';
-import { context } from './context-key';
-import { createFactory, factoryFromConstructor, NoOpFactory } from './factory';
+import { CircularDependencyError, ContainerDisposedError, KeyNotFoundError } from './error';
+import { ContainerRegistry } from './registry';
 
 describe('Container', () => {
-	test('resolves a key using its default factory', () => {
-		const answer = context<number>('answer').key(() => 42);
-		const container = new Container();
-
-		expect(container.has(answer)).toBe(false);
-		expect(container.make(answer)).toBe(42);
-		expect(container.has(answer)).toBe(false);
-	});
-
-	test('registers factories and passes resolved dependencies', () => {
-		const prefix = context<string>('prefix').key();
-		const greeting = context<string>('greeting').key();
-		const container = new Container();
-
-		container
-			.set(prefix, 'Hello')
-			.register(
-				greeting,
-				({ deps: [value, prefixValue] }) => `${prefixValue}, ${value}!`,
-				prefix,
-				prefix
-			);
-
-		expect(container.make(greeting)).toBe('Hello, Hello!');
-	});
-
-	test('emits registered hooks for container, key, and factory', () => {
-		const value = context<number>('value').key(createFactory(() => 1));
-		const container = new Container();
-		const events: string[] = [];
-
-		container.hooks.on('registered', ({ key, factory, container: eventContainer }) => {
-			events.push(
-				`container:${key.name}:${eventContainer === container}:${factory === value.defaultFactory}`
-			);
-		});
-		value.hooks.on('registered', ({ key, factory, container: eventContainer }) => {
-			events.push(
-				`key:${key.name}:${eventContainer === container}:${factory === value.defaultFactory}`
-			);
-		});
-		value.defaultFactory.hooks.on('registered', ({ key, container: eventContainer, factory }) => {
-			events.push(
-				`factory:${key.name}:${eventContainer === container}:${factory === value.defaultFactory}`
-			);
+	test('resolves lazily and caches values per container', () => {
+		type Services = { value: object };
+		let calls = 0;
+		const registry = new ContainerRegistry<Services>('services');
+		registry.register('value', () => {
+			calls++;
+			return { call: calls };
 		});
 
-		container.register(value);
+		const first = registry.create();
+		const second = registry.create();
 
-		expect(events).toEqual([
-			'container:value:true:true',
-			'key:value:true:true',
-			'factory:value:true:true'
-		]);
+		expect(calls).toBe(0);
+		const firstValue = first.value;
+		expect(first.value).toBe(firstValue);
+		expect(second.value).not.toBe(firstValue);
+		expect(calls).toBe(2);
 	});
 
-	test('registers a key using its default factory', () => {
-		const value = context<number>('value').key(() => 42);
-		const container = new Container();
+	test('passes create parameters to factories', () => {
+		type Services = { greeting: string };
+		const registry = new ContainerRegistry<Services, [name: string]>('greetings');
+		registry.register('greeting', (name) => `Hello, ${name}`);
 
-		container.register(value);
-
-		expect(container.has(value)).toBe(true);
-		expect(container.make(value)).toBe(42);
+		expect(registry.create('Ada').greeting).toBe('Hello, Ada');
+		expect(registry.create('Lin').greeting).toBe('Hello, Lin');
 	});
 
-	test('reports whether a key has a resolved value', () => {
-		const transient = context<number>('transient').key(() => 1);
-		const singleton = context<number>('singleton')
-			.singleton()
-			.key(() => 2);
-		const supplied = context<number>('supplied').key();
-		const registered = context<number>('registered').key();
-		const parentValue = context<number>('parentValue').key();
-		const shadowed = context<number>('shadowed')
-			.singleton()
-			.key(() => 3);
-		const parent = new Container().set(parentValue, 4).set(shadowed, 5);
-		const container = new Container(parent).register(registered, () => 6).register(shadowed);
-
-		expect(container.resolved(transient)).toBe(false);
-		expect(container.resolved(singleton)).toBe(false);
-		expect(container.resolved(registered)).toBe(false);
-		expect(container.resolved(supplied)).toBe(false);
-		expect(container.resolved(parentValue)).toBe(true);
-		expect(container.resolved(shadowed)).toBe(false);
-
-		container.set(supplied, 7);
-		container.make(transient);
-		container.make(singleton);
-		container.make(registered);
-		container.make(shadowed);
-
-		expect(container.resolved(transient)).toBe(false);
-		expect(container.resolved(singleton)).toBe(true);
-		expect(container.resolved(registered)).toBe(false);
-		expect(container.resolved(supplied)).toBe(true);
-		expect(container.resolved(shadowed)).toBe(true);
-	});
-
-	test('emits lifecycle hooks when setting a value', () => {
-		const value = context<number>('value').key();
-		const container = new Container();
-		const events: string[] = [];
-		const removeFactoryHook = NoOpFactory.hooks.on(
-			'registered',
-			({ key, container: eventContainer }) => {
-				events.push(`factory:registered:${key.name}:${eventContainer === container}`);
-			}
-		);
-
-		container.hooks.on('registered', ({ key }) => events.push(`container:registered:${key.name}`));
-		container.hooks.on('resolving', ({ key }) => events.push(`container:resolving:${key.name}`));
-		container.hooks.on('resolved', (event) => {
-			events.push(`container:resolved:${event.key.name}:${event.value}`);
-			event.value += 1;
+	test('invalidates dependent values when an override changes their dependency', () => {
+		type Services = { config: { offset: number }; total: number; doubled: number };
+		let totalCalls = 0;
+		let doubledCalls = 0;
+		const registry = new ContainerRegistry<Services>('numbers');
+		registry.register('config', () => ({ offset: 1 }));
+		registry.register('total', function () {
+			totalCalls++;
+			return this.config.offset + 10;
 		});
-		value.hooks.on('registered', ({ key }) => events.push(`key:registered:${key.name}`));
-		value.hooks.on('resolving', ({ key }) => events.push(`key:resolving:${key.name}`));
-		value.hooks.on('resolved', ({ key, value: resolvedValue }) => {
-			events.push(`key:resolved:${key.name}:${resolvedValue}`);
+		registry.register('doubled', function () {
+			doubledCalls++;
+			return this.total * 2;
 		});
+		const container = registry.create();
 
-		try {
-			container.set(value, 41);
-		} finally {
-			removeFactoryHook();
-		}
+		expect(container.doubled).toBe(22);
+		expect(totalCalls).toBe(1);
+		expect(doubledCalls).toBe(1);
 
-		expect(events).toEqual([
-			'container:registered:value',
-			'key:registered:value',
-			'factory:registered:value:true',
-			'container:resolving:value',
-			'key:resolving:value',
-			'key:resolved:value:41',
-			'container:resolved:value:41'
-		]);
-		expect(container.make(value)).toBe(42);
+		container.config = { offset: 5 };
+
+		expect(container.doubled).toBe(30);
+		expect(totalCalls).toBe(2);
+		expect(doubledCalls).toBe(2);
 	});
 
-	test('caches singleton values but recreates transient values', () => {
-		let singletonCreates = 0;
-		let transientCreates = 0;
-		const singleton = context<object>('singleton')
-			.singleton()
-			.key(() => {
-				singletonCreates += 1;
-				return {};
-			});
-		const transient = context<object>('transient').key(() => {
-			transientCreates += 1;
-			return {};
+	test('reruns a factory after its value is deleted', () => {
+		type Services = { value: number };
+		let calls = 0;
+		const registry = new ContainerRegistry<Services>('values');
+		registry.register('value', () => ++calls);
+		const container = registry.create();
+
+		expect(container.value).toBe(1);
+		// @ts-expect-error container.value is not opional in definition.
+		expect(delete container.value).toBe(true);
+		expect(container.value).toBe(2);
+	});
+
+	test('updates existing containers when a factory is replaced', () => {
+		type Services = { value: string };
+		const registry = new ContainerRegistry<Services>('replaceable');
+		registry.register('value', () => 'old');
+		const container = registry.create();
+
+		expect(container.value).toBe('old');
+		registry.register('value', () => 'new');
+		expect(container.value).toBe('new');
+	});
+
+	test('reports missing and circular dependencies with typed errors', () => {
+		type Missing = { present: string };
+		const missing = new ContainerRegistry<Missing>('missing').create();
+		expect(() => missing.present).toThrow(KeyNotFoundError);
+
+		type Circular = { first: string; second: string };
+		const circular = new ContainerRegistry<Circular>('circular');
+		circular.register('first', function () {
+			return this.second;
 		});
-		const container = new Container();
-
-		const firstSingleton = container.make(singleton);
-		const secondSingleton = container.make(singleton);
-		const firstTransient = container.make(transient);
-		const secondTransient = container.make(transient);
-
-		expect(firstSingleton).toBe(secondSingleton);
-		expect(singletonCreates).toBe(1);
-		expect(firstTransient).not.toBe(secondTransient);
-		expect(transientCreates).toBe(2);
-	});
-
-	test('singleton resolve to same instance', () => {
-		const value = context<Symbol>('value').singleton().key();
-		const container = new Container();
-
-		container.register(
-			value,
-			createFactory(() => Symbol('singleton'))
-		);
-
-		const first = container.make(value);
-		const second = container.make(value);
-
-		expect(first === second).toBe(true);
-	});
-
-	test('singleton resolve to same instance even in dependency chains', () => {
-		const value = context<Symbol>('value').singleton().key();
-		const dependent = context<Symbol>('dependent').key();
-		const container = new Container();
-		container.register(
-			value,
-			createFactory(() => Symbol('singleton'))
-		);
-		container.register(dependent, ({ deps: [value] }) => value, value);
-		const instance = container.make(dependent);
-
-		expect(instance === container.make(value)).toBe(true);
-	});
-
-	test('resolves values from a parent container', () => {
-		const value = context<string>('value').key();
-		const parent = new Container().set(value, 'from parent');
-		const child = new Container(parent);
-
-		expect(child.has(value)).toBe(true);
-		expect(child.make(value)).toBe('from parent');
-	});
-
-	test('allows a child container to override a parent registration', () => {
-		const value = context<string>('value').key();
-		const parent = new Container().set(value, 'from parent');
-		const child = new Container(parent).set(value, 'from child');
-
-		expect(child.make(value)).toBe('from child');
-		expect(parent.make(value)).toBe('from parent');
-	});
-
-	test('calls synchronous and asynchronous function keys', async () => {
-		const sync = context<(left: number, right: number) => number>('sync').key();
-		const asyncKey = context<Promise<(value: number) => number>>('async').key();
-		const container = new Container();
-		container
-			.register(sync, () => (left, right) => left + right)
-			.register(asyncKey, () => Promise.resolve((value: any) => value * 2));
-
-		expect(container.call(sync, 2, 3)).toBe(5);
-		expect(await container.call(asyncKey, 4)).toBe(8);
-	});
-
-	test('emits resolving and resolved hooks and allows mutation of the resolved value', () => {
-		const value = context<number>('value').key(() => 1);
-		const container = new Container();
-		const events: string[] = [];
-
-		container.hooks.on('resolving', ({ key, container: eventContainer }) => {
-			events.push(`container:resolving:${key.name}:${eventContainer === container}`);
-		});
-		value.hooks.on('resolving', ({ key, container: eventContainer }) => {
-			events.push(`key:resolving:${key.name}:${eventContainer === container}`);
-		});
-		value.hooks.on('resolved', ({ value: resolvedValue, key, container: eventContainer }) => {
-			events.push(`key:resolved:${key.name}:${eventContainer === container}:${resolvedValue}`);
-		});
-		container.hooks.on('resolved', (event) => {
-			events.push(
-				`container:resolved:${event.key.name}:${event.container === container}:${event.value}`
-			);
-			event.value += 41;
+		circular.register('second', function () {
+			return this.first;
 		});
 
-		expect(container.make(value)).toBe(42);
-		expect(events).toEqual([
-			'container:resolving:value:true',
-			'key:resolving:value:true',
-			'key:resolved:value:true:1',
-			'container:resolved:value:true:1'
-		]);
+		expect(() => circular.create().first).toThrow(CircularDependencyError);
 	});
 
-	test('creates constructor instances with dependencies', () => {
-		const name = context<string>('name').key();
-		class User {
-			constructor(readonly name: string) {}
-		}
-		const user = context<User>('user').key(factoryFromConstructor(User, name));
-		const container = new Container().set(name, 'Ada');
+	test('exposes registered and resolved services through the inspection API', () => {
+		type Services = { lazy: string; value: number };
+		const registry = new ContainerRegistry<Services>('inspection');
+		registry.register('lazy', () => 'loaded');
+		registry.register('value', () => 4);
+		const container = registry.create();
 
-		expect(container.make(user)).toBeInstanceOf(User);
-		expect(container.make(user).name).toBe('Ada');
-	});
-
-	test('rejects missing and duplicate registrations', () => {
-		const missing = context<number>('missing').key();
-		const registered = context<number>('registered').key();
-		const container = new Container();
-
-		expect(() => container.make(missing)).toThrow('No factory registered for key "missing".');
-		container.set(registered, 1);
-		expect(() => container.set(registered, 2)).toThrow('Key "registered" is already registered.');
-		expect(() =>
-			container.register(
-				registered,
-				createFactory(() => 2)
+		expect(container.$.has('lazy')).toBe(true);
+		expect(container.$.resolved('lazy')).toBe(false);
+		expect(
+			container.$.resolved(
+				'lazy',
+				() => 'yes',
+				() => 'no'
 			)
-		).toThrow('Key "registered" is already registered.');
+		).toBe('no');
+		expect(Object.keys(container)).toEqual(['lazy', 'value']);
+		expect(container.$.get('value')).toBe(4);
+		expect(container.lazy).toBe('loaded');
+		expect(container.$.resolved('value', (value) => value + 1)).toBe(5);
+		expect(container.$.resolved('lazy')).toBe(true);
+		expect(new Set(container.$.keys())).toEqual(new Set(['lazy', 'value']));
 	});
 
-	test('detects circular dependencies', () => {
-		const first = context<number>('first').key();
-		const second = context<number>('second').key();
-		const container = new Container();
-		container.register(
-			first,
-			createFactory(({ deps: [value] }) => value, second)
+	test('emits lifecycle events with the resolved value and invalidation cause', () => {
+		type Services = { value: number };
+		const registry = new ContainerRegistry<Services>('events');
+		const registryEvents: string[] = [];
+		const containerEvents: string[] = [];
+		registry.hooks.on('register', ({ key, replace }) =>
+			registryEvents.push(`${String(key)}:${replace}`)
 		);
-		container.register(
-			second,
-			createFactory(({ deps: [value] }) => value, first)
+		registry.hooks.on('created', ({ container }) => containerEvents.push(String(container.$.name)));
+		registry.register('value', () => 7);
+		const container = registry.create();
+		container.$.hooks.on('resolving', ({ key }) =>
+			containerEvents.push(`resolving:${String(key)}`)
+		);
+		container.$.hooks.on('resolved', ({ key, value }) =>
+			containerEvents.push(`resolved:${String(key)}:${value}`)
+		);
+		container.$.hooks.on('invalidated', ({ key, value }) =>
+			containerEvents.push(`invalidated:${String(key)}:${value}`)
 		);
 
-		expect(() => container.make(first)).toThrow(CircularDependencyError);
+		expect(container.value).toBe(7);
+		container.value = 9;
+
+		expect(registryEvents).toEqual(['value:false']);
+		expect(containerEvents).toEqual([
+			'events',
+			'resolving:value',
+			'resolved:value:7',
+			'invalidated:value:7'
+		]);
 	});
 
-	test('detects circular dependencies with dynamic resolution', () => {
-		const first = context<number>('first').key();
-		const second = context<number>('second').key();
-		const container = new Container();
-		container.register(
-			first,
-			createFactory(({ container }) => container.make(second))
-		);
-		container.register(
-			second,
-			createFactory(({ container }) => container.make(first))
-		);
+	test('disposes sync and async resources and is idempotent', async () => {
+		type Services = { sync: object; async: object };
+		const disposed: string[] = [];
+		const registry = new ContainerRegistry<Services>('disposal');
+		registry.register('sync', () => ({ [Symbol.dispose]: () => disposed.push('sync') }));
+		registry.register('async', () => ({
+			[Symbol.asyncDispose]: async () => disposed.push('async')
+		}));
+		const container = registry.create();
+		container.sync;
+		container.async;
 
-		expect(() => container.make(first)).toThrow(CircularDependencyError);
-	});
+		await container[Symbol.asyncDispose]();
 
-	test('rejects attempts to invoke a non-function value', () => {
-		const value = context<number>('value').key();
-		const container = new Container().set(value, 1);
-		const call = container.call.bind(container) as (...args: any[]) => unknown;
-
-		expect(() => call(value)).toThrow('Expected a function to invoke, but received number.');
-	});
-
-	test('unmet dependencies throw an error', () => {
-		const first = context<number>('first').key();
-		const second = context<number>('second').key();
-		const container = new Container();
-		
-		container.register(
-			first,
-			createFactory(({ deps: [value] }) => value, second)
-		);
-
-		expect(() => container.make(first)).toThrow(KeyNotRegisteredError);
+		expect(disposed).toEqual(['sync', 'async']);
+		expect(() => container.sync).toThrow(ContainerDisposedError);
 	});
 });

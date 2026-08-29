@@ -2,9 +2,15 @@
 
 A lightweight, type-safe dependency injection container for TypeScript and JavaScript.
 
-`@eslym/container` uses typed context keys to describe values, factories, and dependencies. Values
-are resolved lazily, with optional singleton caching, parent-container lookup, batch resolution, and
-lifecycle hooks.
+## Features
+
+- Type-safe service keys and factory return values
+- Lazy, memoized service resolution
+- Dependency tracking with automatic invalidation
+- Per-container overrides for tests and request-scoped dependencies
+- Sync and async resource disposal
+- Lifecycle hooks for registration, creation, and resolution
+- ESM and CommonJS builds with bundled TypeScript declarations
 
 ## Installation
 
@@ -12,241 +18,243 @@ lifecycle hooks.
 npm install @eslym/container
 ```
 
-The package provides both ESM and CommonJS builds, plus bundled TypeScript declarations.
-
 ## Quick Start
 
+Define the container shape once, then let individual modules extend it through TypeScript declaration merging:
+
 ```ts
-import { Container, context } from '@eslym/container';
+// app.ts
+import { ContainerRegistry, type Container } from '@eslym/container';
 
-const apiUrl = context<string>('apiUrl').key();
-const apiClient = context<ApiClient>('apiClient')
-	.singleton()
-	.key(({ deps: [url] }) => {
-		return new ApiClient(url);
-	}, apiUrl);
-
-class UserService {
-	constructor(readonly client: ApiClient) {}
+declare global {
+	namespace Service {
+		interface AppContainer {}
+		type App = Container<AppContainer>;
+	}
 }
 
-const userService = context<UserService>('userService')
-	.singleton()
-	.key(({ deps: [client] }) => new UserService(client), apiClient);
-
-const container = new Container().set(apiUrl, 'https://example.com');
-
-const service = container.make(userService);
+export const AppContainer = new ContainerRegistry<Service.AppContainer>('app');
 ```
 
-The dependency types are inferred from the keys passed to `key`, so factories receive typed
-dependencies without a string-based lookup API.
-
-## Context Keys
-
-Create a key with `context<T>(name)`. A key can optionally define a default factory and can be
-marked as a singleton:
+Register a database and its configuration in a separate module:
 
 ```ts
-const transientId = context<string>('transientId').key(() => crypto.randomUUID());
-const applicationName = context<string>('applicationName')
-	.singleton()
-	.key(() => 'my-app');
+// database.ts
+import { Database } from 'bun:sqlite';
+import { AppContainer } from './app';
 
-const container = new Container();
-
-container.make(transientId); // A new value on each call
-container.make(applicationName); // The same value on each call
-```
-
-Keys without a default factory must be supplied to a container with `set` or `register`.
-
-## Registering Values And Factories
-
-Use `set` for an existing value:
-
-```ts
-const config = context<{ debug: boolean }>('config').key();
-
-const container = new Container().set(config, { debug: true });
-```
-
-Use `register` to provide a factory after creating the key. Dependencies are resolved before the
-factory runs:
-
-```ts
-const host = context<string>('host').key();
-const port = context<number>('port').key();
-const address = context<string>('address').key();
-
-const container = new Container()
-	.set(host, 'localhost')
-	.set(port, 8080)
-	.register(
-		address,
-		({ deps: [currentHost, currentPort] }) => {
-			return `${currentHost}:${currentPort}`;
-		},
-		host,
-		port
-	);
-
-container.make(address); // "localhost:8080"
-```
-
-`createFactory` makes a reusable factory explicit, while `factoryFromConstructor` adapts a class
-constructor. Factory callbacks receive the resolving container, typed dependencies, and the factory
-instance:
-
-```ts
-import { Container, context, factoryFromConstructor } from '@eslym/container';
-
-const name = context<string>('name').key();
-
-class User {
-	constructor(readonly name: string) {}
+declare global {
+	namespace Service {
+		interface AppContainer {
+			'db.config': {
+				path: string;
+				autoMigrate: boolean;
+			};
+			db: Database;
+		}
+	}
 }
 
-const user = context<User>('user').key(factoryFromConstructor(User, name));
-const container = new Container().set(name, 'Ada');
+export function registerDatabaseService() {
+	AppContainer.register('db.config', () => ({
+		path: process.env.DB_PATH ?? './db.sqlite',
+		autoMigrate: process.env.DB_AUTO_MIGRATE !== 'false'
+	}));
 
-container.make(user); // User { name: 'Ada' }
+	AppContainer.register('db', function () {
+		const config = this['db.config'];
+		const db = new Database(config.path);
+
+		if (config.autoMigrate) {
+			// Perform migrations here.
+		}
+
+		return db;
+	});
+}
 ```
 
-`register(key)` also accepts a key's default factory when one was provided at key creation time.
-Passing a `Factory` instance preserves that instance; passing a function creates a new factory from
-the function and the following dependency keys.
-
-## Function Keys
-
-Function keys provide typed invocation through `container.call`:
+Create a container after registering services and access services as properties:
 
 ```ts
-const add = context<(left: number, right: number) => number>('add').key();
-const loadUser = context<Promise<(id: string) => string>>('loadUser').key();
+// main.ts
+import { AppContainer } from './app';
+import { registerDatabaseService } from './database';
 
-const container = new Container()
-	.register(add, () => (left, right) => left + right)
-	.register(loadUser, () => Promise.resolve((id) => `loaded: ${id}`));
+registerDatabaseService();
 
-container.call(add, 2, 3); // 5
-await container.call(loadUser, 'user-1');
+const app = AppContainer.create();
+app.db.query('SELECT 1').get();
 ```
 
-## Batch Resolution
+Factories are called only when a service is first accessed. Their results are cached for the lifetime of that container, so repeated access to `app.db` returns the same instance.
 
-Use `makeAll` to resolve multiple keys while preserving their tuple types. Use `makeAllAsync` when
-the results should be awaited together:
+## Concepts
+
+### Registry
+
+`ContainerRegistry<T, Params>` stores service factories and creates independent containers from them. The registry name is used in diagnostics and must be provided to the constructor.
 
 ```ts
-const host = context<string>('host').key(() => 'localhost');
-const port = context<number>('port').key(() => 8080);
-const container = new Container();
-
-const [currentHost, currentPort] = container.makeAll(host, port);
-const [asyncHost, asyncPort] = await container.makeAllAsync(host, port);
+const registry = new ContainerRegistry<AppContainer>('app');
 ```
 
-## Parent Containers
-
-A container can resolve registrations from a parent container. Child registrations remain local to
-the child and take precedence over parent registrations for the same key:
+Register a factory with `register`. The factory receives the container as `this`, so it can resolve other services without importing them directly:
 
 ```ts
-const logger = context<Logger>('logger').key();
-const parent = new Container().set(logger, new Logger());
-const child = new Container(parent);
-child.make(logger); // Resolves from parent
-
-child.set(logger, new Logger());
-child.make(logger); // Resolves the child's value
+registry.register('logger', () => new Logger());
+registry.register('users', function () {
+	return new UserRepository(this.db, this.logger);
+});
 ```
 
-Use `has` to check whether a key is registered in the container or one of its parents:
+Use `registerAll` to register several factories at once. Each property is checked against the container's service type:
 
 ```ts
-child.has(logger); // true
+registry.registerAll({
+	logger: () => new Logger(),
+	users: function () {
+		return new UserRepository(this.db, this.logger);
+	}
+});
 ```
 
-Use `resolved` to check whether a key has a cached value in the container or an ancestor. A
-transient factory remains unresolved after `make`, while singleton values and values supplied with
-`set` are resolved:
+`registerAll` skips entries whose factory is `undefined` or another falsy value. Registering a key that already exists replaces its factory and invalidates the key in existing containers.
+
+### Container
+
+Each call to `create` returns a new isolated container. The optional arguments are passed to every factory in that container:
 
 ```ts
-const transient = context<number>('transient').key(() => 1);
-const singleton = context<number>('singleton')
-	.singleton()
-	.key(() => 2);
-const container = new Container();
+type Services = {
+	config: { environment: string };
+	requestId: string;
+};
 
-container.resolved(transient); // false
-container.make(transient);
-container.resolved(transient); // false
+const registry = new ContainerRegistry<Services, [requestId: string]>('request');
+registry.register('config', () => ({ environment: 'test' }));
+registry.register('requestId', function (requestId) {
+	return requestId;
+});
 
-container.resolved(singleton); // false
-container.make(singleton);
-container.resolved(singleton); // true
+const request = registry.create('req-123');
+request.requestId; // 'req-123'
 ```
 
-A child container's local registration takes precedence when checking `resolved`, even if its parent
-has already resolved the same key.
+## Overrides and Invalidation
+
+Assigning a service replaces its resolved value and invalidates services that depend on it. This is useful for test doubles and request-specific configuration:
+
+```ts
+const app = AppContainer.create();
+
+app['db.config'] = {
+	path: ':memory:',
+	autoMigrate: true
+};
+
+// A subsequently resolved app.db uses the replacement configuration.
+```
+
+Deleting a service clears its cached value so the factory will run again on the next access. The proxy supports `delete container.value` at runtime, but TypeScript reports an error when `value` is required by the container type. Use the controller API when deleting a required service:
+
+```ts
+app.$.delete('db');
+```
+
+Replacing a factory in the registry also invalidates that service in existing containers. Dependent services are invalidated recursively.
+
+## Lifecycle and Disposal
+
+Resolved services are disposed when their container is disposed. The container recognizes `Symbol.asyncDispose` first, then `Symbol.dispose`:
+
+```ts
+await using app = AppContainer.create();
+
+// Use app here. Resolved disposable services are cleaned up automatically.
+```
+
+For manual cleanup, call the container's async disposal method:
+
+```ts
+const app = AppContainer.create();
+try {
+	app.db;
+} finally {
+	await app[Symbol.asyncDispose]();
+}
+```
+
+## Inspection API
+
+The controller is available through `container.$`:
+
+```ts
+app.$.has('db'); // Registered or already resolved
+app.$.resolved('db'); // Resolved in this container
+app.$.keys(); // Registered and resolved keys
+app.$.get('db'); // Equivalent to app.db
+app.$.set('db', testDb); // Equivalent to app.db = testDb
+```
+
+`resolved` can also run a callback conditionally:
+
+```ts
+app.$.resolved('db', (db) => db.close());
+```
 
 ## Hooks
 
-Containers, context keys, and factories expose `hooks` for lifecycle events. Factory callbacks also
-receive the factory instance that is being resolved:
+Registries expose `register` and `created` hooks. Containers expose `resolving`, `resolved`, and `invalidated` hooks:
 
 ```ts
-const value = context<number>('value').key(() => 1);
-const container = new Container();
+const registry = new ContainerRegistry<Services>('app');
 
-container.hooks.on('registered', ({ key }) => {
-	console.log(`registered ${key.name}`);
+registry.hooks.on('register', (event) => {
+	console.log('registered', event.key, event.replace);
 });
 
-value.hooks.on('resolving', ({ key }) => {
-	console.log(`resolving ${key.name}`);
+registry.hooks.on('created', (event) => {
+	console.log('created with', event.params);
 });
 
-value.hooks.on('resolved', ({ value }) => {
-	console.log(value);
-});
-
-value.defaultFactory.hooks.on('registered', ({ key }) => {
-	console.log(`factory registered for ${key.name}`);
-});
-
-const factoryKey = context<number>('factoryKey').key(({ factory }) => {
-	console.log(factory.dependencies);
-	return 1;
+const app = registry.create();
+app.$.hooks.on('resolved', (event) => {
+	console.log('resolved', event.key, event.value);
 });
 ```
 
-`registered` fires for both `register` and `set` on the container, key, and registered factory.
-`resolving` and `resolved` fire when a value is actually resolved on the container and key. They do
-not fire when a cached singleton is returned. A value supplied with `set` emits these events while it
-is being set. The `value` on a `resolved` event is mutable, and the final value is returned or cached.
+`hooks.on` returns a function that removes the listener. Pass an `AbortSignal` as the third argument to remove a listener automatically when the signal aborts.
 
-`on` returns a function that removes the listener and accepts an optional `AbortSignal` for automatic
-removal. Use `off` to remove a listener directly:
+## Errors
+
+The package exports these error classes:
+
+- `KeyNotFoundError`: a requested service has not been registered
+- `CircularDependencyError`: factories depend on one another in a cycle
+- `ContainerDisposedError`: a disposed container is accessed or modified
+- `ContainerError` and `ResolutionError`: base classes for container and resolution errors
+
+## Ergonomic Type Organization
+
+Keep each service's type augmentation next to its implementation. IDE navigation then leads from `app.service` to the service module's type and registration code:
 
 ```ts
-const controller = new AbortController();
-const listener = () => {};
-const remove = container.hooks.on('registered', listener, controller.signal);
+// session.ts
+declare global {
+	namespace Service {
+		interface AppContainer {
+			session: SessionController;
+		}
+	}
+}
 
-remove();
-container.hooks.off('registered', listener);
+export function registerSessionService() {
+	AppContainer.register('session', function () {
+		return new SessionController(this.db);
+	});
+}
 ```
-
-## Resolution Rules
-
-- Factory-backed values are resolved lazily when `make` or `call` is used.
-- Singleton keys cache their resolved value in the container; keys are transient by default.
-- A key can only be registered once per container.
-- Circular dependencies throw `CircularDependencyError`.
-- Nested `make` and `call` operations are allowed while a dependency graph is resolving.
-- Missing factories throw an error identifying the key name.
 
 ## Development
 

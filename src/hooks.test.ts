@@ -77,4 +77,50 @@ describe('Hooks', () => {
 
 		expect(calls).toEqual([1]);
 	});
+
+	test('fires listeners in registration order and only once when duplicated', () => {
+		type Events = { ping: [value: string] };
+		const hooks = new Hooks<Events>();
+		const calls: string[] = [];
+		const listener = (value: string) => calls.push(`shared:${value}`);
+
+		hooks.on('ping', listener);
+		hooks.on('ping', () => calls.push('second'));
+		hooks.on('ping', listener);
+		hooks.fire('ping', 'go');
+
+		expect(calls).toEqual(['shared:go', 'second']);
+	});
+
+	test('removing a listener is idempotent and clear removes listeners', () => {
+		type Events = { ping: []; pong: [] };
+		const hooks = new Hooks<Events>();
+		let calls = 0;
+		const listener = () => calls++;
+		const remove = hooks.on('ping', listener);
+
+		expect(remove()).toBe(true);
+		expect(remove()).toBe(false);
+		hooks.on('ping', listener);
+		hooks.on('pong', listener);
+		hooks.clear('ping');
+		hooks.fire('ping');
+		hooks.fire('pong');
+		expect(calls).toBe(1);
+
+		hooks.clear();
+		hooks.fire('pong');
+		expect(calls).toBe(1);
+	});
+
+	test('returns false when abort removes an already removed listener', () => {
+		type Events = { ping: [] };
+		const hooks = new Hooks<Events>();
+		const controller = new AbortController();
+		const remove = hooks.on('ping', () => undefined, controller.signal);
+
+		expect(remove()).toBe(true);
+		controller.abort();
+		expect(remove()).toBe(false);
+	});
 });

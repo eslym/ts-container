@@ -42,4 +42,12 @@ export class Hooks<T extends { [key: string]: any[] }> {
 		}
 		return result;
 	}
+
+	clear(type?: keyof T): void {
+		if (type) {
+			this.#listeners.delete(type as string);
+		} else {
+			this.#listeners.clear();
+		}
+	}
 }
