@@ -71,6 +71,10 @@ export function registerDatabaseService() {
 
 		return db;
 	});
+	AppContainer.hooks.on('disposed', ({ queueCleanup, values }) => {
+		if (!values.db) return;
+		queueCleanup(() => values.db!.close());
+	});
 }
 ```
 
@@ -166,12 +170,32 @@ Replacing a factory in the registry also invalidates that service in existing co
 
 ## Lifecycle and Disposal
 
-Resolved services are disposed when their container is disposed. The container recognizes `Symbol.asyncDispose` first, then `Symbol.dispose`:
+The container does not automatically dispose resolved services. Register cleanup explicitly with the `disposed` hook and `queueCleanup`:
+
+```ts
+AppContainer.hooks.on('disposed', ({ queueCleanup, values }) => {
+	if (!values.db) return;
+	queueCleanup(() => values.db!.close());
+});
+```
+
+Cleanup callbacks can be synchronous or asynchronous. For disposable services, call `Symbol.asyncDispose` first and fall back to `Symbol.dispose` when needed:
+
+```ts
+AppContainer.hooks.on('disposed', ({ queueCleanup, values }) => {
+	const resource = values.resource;
+	if (!resource) return;
+
+	queueCleanup(() => resource[Symbol.asyncDispose]?.() ?? resource[Symbol.dispose]?.());
+});
+```
+
+`await using` still disposes the container, but services are only cleaned up if a `disposed` hook queues their cleanup:
 
 ```ts
 await using app = AppContainer.create();
 
-// Use app here. Resolved disposable services are cleaned up automatically.
+// Use app here. Registered disposed hooks run when the scope ends.
 ```
 
 For manual cleanup, call the container's async disposal method:
@@ -205,7 +229,7 @@ app.$.resolved('db', (db) => db.close());
 
 ## Hooks
 
-Registries expose `register` and `created` hooks. Containers expose `resolving`, `resolved`, and `invalidated` hooks:
+Registries expose `register` and `created` hooks. Containers expose `resolving`, `resolved`, `invalidated`, and `disposed` hooks through `container.$`:
 
 ```ts
 const registry = new ContainerRegistry<Services>('app');
@@ -223,6 +247,21 @@ app.$.hooks.on('resolved', (event) => {
 	console.log('resolved', event.key, event.value);
 });
 ```
+
+Container lifecycle events are also forwarded to the registry hooks. A listener registered on `registry.hooks` receives events from every container created by that registry:
+
+```ts
+registry.hooks.on('resolved', (event) => {
+	console.log('resolved in', event.container.$.name, event.key, event.value);
+});
+
+registry.hooks.on('disposed', ({ queueCleanup, values }) => {
+	const resource = values.resource;
+	if (resource) queueCleanup(() => resource[Symbol.asyncDispose]?.());
+});
+```
+
+Use container hooks for events from one container, or registry hooks for cross-container observation and cleanup registration. Registry listeners run after listeners registered on the individual container.
 
 `hooks.on` returns a function that removes the listener. Pass an `AbortSignal` as the third argument to remove a listener automatically when the signal aborts.
 

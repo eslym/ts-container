@@ -156,14 +156,56 @@ describe('Container', () => {
 		]);
 	});
 
+	test('forwards container lifecycle events to registry hooks', async () => {
+		type Services = { value: number };
+		const registry = new ContainerRegistry<Services>('forwarded');
+		const events: string[] = [];
+		registry.register('value', () => 7);
+		registry.hooks.on('resolving', ({ key }) => events.push(`resolving:${String(key)}`));
+		registry.hooks.on('resolved', ({ key, value }) =>
+			events.push(`resolved:${String(key)}:${value}`)
+		);
+		registry.hooks.on('invalidated', ({ key, value }) =>
+			events.push(`invalidated:${String(key)}:${value}`)
+		);
+		registry.hooks.on('disposed', ({ values }) => events.push(`disposed:${values.value}`));
+		const container = registry.create();
+
+		expect(container.value).toBe(7);
+		container.value = 9;
+		await container[Symbol.asyncDispose]();
+
+		expect(events).toEqual([
+			'resolving:value',
+			'resolved:value:7',
+			'invalidated:value:7',
+			'disposed:9'
+		]);
+	});
+
 	test('disposes sync and async resources and is idempotent', async () => {
-		type Services = { sync: object; async: object };
+		type Services = {
+			sync: { [Symbol.dispose]: () => void };
+			async: { [Symbol.asyncDispose]: () => Promise<void> };
+		};
 		const disposed: string[] = [];
 		const registry = new ContainerRegistry<Services>('disposal');
 		registry.register('sync', () => ({ [Symbol.dispose]: () => disposed.push('sync') }));
 		registry.register('async', () => ({
-			[Symbol.asyncDispose]: async () => disposed.push('async')
+			[Symbol.asyncDispose]: async () => {
+				disposed.push('async');
+			}
 		}));
+		registry.hooks.on('disposed', ({ queueCleanup, values }) => {
+			if (values.sync)
+				queueCleanup(() => {
+					values.sync![Symbol.dispose]();
+				});
+			if (values.async)
+				queueCleanup(() => {
+					values.async![Symbol.asyncDispose]();
+				});
+		});
 		const container = registry.create();
 		container.sync;
 		container.async;

@@ -1,7 +1,20 @@
+export type FireFn<T extends { [key: string]: any[] }> = <K extends keyof T>(
+	type: K,
+	...args: T[K]
+) => void;
+
 export class Hooks<T extends { [key: string]: any[] }> {
+	static #privateCall = false;
+
 	#listeners: Map<string, Set<(...args: any[]) => void>> = new Map();
 
-	fire<K extends keyof T>(type: K, ...args: T[K]): void {
+	private constructor() {
+		if (!Hooks.#privateCall) {
+			throw new Error('Hooks constructor is private. Use Hooks.create() instead.');
+		}
+	}
+
+	#fire<K extends keyof T>(type: K, ...args: T[K]): void {
 		if (!this.#listeners.has(type as string)) {
 			return;
 		}
@@ -49,5 +62,12 @@ export class Hooks<T extends { [key: string]: any[] }> {
 		} else {
 			this.#listeners.clear();
 		}
+	}
+
+	static create<T extends { [key: string]: any[] }>(): [hooks: Hooks<T>, fire: FireFn<T>] {
+		Hooks.#privateCall = true;
+		const hooks = new Hooks<T>();
+		Hooks.#privateCall = false;
+		return [hooks, hooks.#fire.bind(hooks)];
 	}
 }
